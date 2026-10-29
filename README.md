@@ -21,7 +21,7 @@ SOH-MLP_GitHub_Ready/
 ├── requirements.txt                 # Python dependencies
 ├── .gitignore                       # Excludes raw NASA files, intermediate data, trained models
 ├── data/
-│   ├── raw/.gitkeep                 # Put B0005.mat, B0006.mat, B0007.mat, B0018.mat here
+│   ├── raw/.gitkeep                 # Put B0005.mat, B0006.mat, B0007.mat, B0018.mat here - locatted in 1. BatteryAgingARC-FY08Q4
 │   └── processed/.gitkeep           # Generated CSVs (not tracked)
 ├── src/
 │   ├── __init__.py
@@ -53,7 +53,7 @@ The `results/` snapshots are deliberately **tracked** to make reported baseline 
 
 ## 3. Data acquisition
 
-Download the NASA Battery Aging Dataset from the [NASA Prognostics Center of Excellence dataset archive](https://www.nasa.gov/intelligent-systems-division/discovery-and-systems-health/pcoe/pcoe-data-set-repository/) or the [NASA battery dataset ZIP](https://phm-datasets.s3.amazonaws.com/NASA/5.+Battery+Data+Set.zip). Locate the four `.mat` files and place them in:
+Download the NASA Battery Aging Dataset from the [NASA Prognostics Center of Excellence dataset archive](https://www.nasa.gov/intelligent-systems-division/discovery-and-systems-health/pcoe/pcoe-data-set-repository/) or the [NASA battery dataset ZIP](https://phm-datasets.s3.amazonaws.com/NASA/5.+Battery+Data+Set.zip). The four `.mat` files are in `1. BatteryAgingARC-FY08Q4P` folder and place them in:
 
 ```text
 data/raw/B0005.mat
