@@ -1,268 +1,59 @@
-# Battery State-of-Health Estimation Using Machine Learning
+# Battery SOH Prediction — NASA Dataset (Linear Regression, Random Forest & MLP)
 
-**NASA Battery Aging Dataset · Capacity-based SOH · Regression · Cross-battery validation**
+Research code for predicting **relative State of Health (SOH)** of lithium-ion cells from the **early portion of a discharge cycle**. The repository reproduces the existing NASA Battery Aging Dataset baseline and includes scripts for exploratory analysis, leave-one-battery-out evaluation, and feature-ablation experiments.
 
-A reproducible Python research pipeline for exploring lithium-ion battery degradation and estimating **State of Health (SOH)** from early-discharge voltage, current, and temperature measurements. The repository compares **Linear Regression**, **Random Forest**, and a **Multi-Layer Perceptron (MLP)** under a leave-one-battery-out evaluation protocol.
+> **Research status:** Baseline executed on four cells. Random Forest performs best among the three evaluated baselines. The MLP has severe out-of-battery generalization failure; this is a documented finding, **not** a successful MLP result. Feature-window standardization, measurement-noise robustness, and improved MLP training remain research work.
 
-> **Research status:** This is an experimental baseline, not a production-ready battery management system. The original research also investigates a Zener-based voltage acquisition circuit and Least Squares (LS) resistance estimation. The current SOH pipeline **does not yet use LS resistance as an ML feature** and **does not implement the Zener/ADC circuit simulation**.
+## 1. Research objective and scope
 
-## Contents
+- **Task:** Supervised regression of battery SOH (%), using voltage, current, temperature and elapsed-time statistics from the beginning of each discharge.
+- **Dataset:** NASA Battery Aging Dataset, cells `B0005`, `B0006`, `B0007`, and `B0018`.
+- **Models:** Linear Regression, Random Forest Regressor, and multilayer perceptron (`sklearn.neural_network.MLPRegressor`).
+- **Evaluation:** Leave-One-Battery-Out (LOBO): one entire cell is excluded from training and used only for testing.
+- **Metrics:** MAE and RMSE in **SOH percentage points**; coefficient of determination R².
+- **Relation to Article 1:** This is the lithium-ion SOH/ML study, **not** experimental validation of the lead-acid Zener conditioning circuit or least-squares resistance method.
 
-1. [Research motivation and scope](#research-motivation-and-scope)
-2. [What the software does](#what-the-software-does)
-3. [Dataset](#dataset)
-4. [Methodology](#methodology)
-5. [Repository layout](#repository-layout)
-6. [Installation](#installation)
-7. [Running the pipeline](#running-the-pipeline)
-8. [Module reference](#module-reference)
-9. [Outputs and how to interpret them](#outputs-and-how-to-interpret-them)
-10. [Experimental design and reproducibility](#experimental-design-and-reproducibility)
-11. [Limitations and future work](#limitations-and-future-work)
-12. [Data attribution](#data-attribution)
-
-## Research motivation and scope
-
-Rechargeable batteries lose usable capacity as they age. Accurate health estimation can support battery monitoring, maintenance planning, and battery management system (BMS) development. This project studies whether relatively simple features extracted from an early portion of a discharge can estimate the **capacity-based SOH** of a battery, including when the model is applied to a cell that was **not used during training**.
-
-The **primary target** is SOH regression. This is **not** yet remaining useful life (RUL) forecasting, prediction of a future SOH trajectory, or an independent internal-resistance estimator.
-
-The original, related research studies **lead-acid batteries**, Zener-based small-signal voltage acquisition, and Least Squares resistance estimation. The public NASA cells used here are **lithium-ion**. Results on these cells must not be represented as experimental validation on lead-acid batteries or on the proposed Zener circuit.
-
-### Research questions
-
-- Can electrical features from the beginning of a discharge estimate capacity-based SOH?
-
-- How do linear, tree-based, and neural-network regressors compare?
-
-- Does performance hold up when the test battery was not present in training?
-
-- Which preprocessing and feature-engineering decisions matter most?
-
-- In future work, can LS-derived resistance or better acquisition hardware improve prediction?
-
-## What the software does
+## 2. Repository structure
 
 ```text
-NASA .mat files (B0005, B0006, B0007, B0018)
-             |
-             v
-     Read MATLAB cycles
-             |
-             +--------------------+
-             |                    |
-             v                    v
-   Discharge time series     EIS/impedance records
-             |                    |
-             v                    v
-  nasa_discharge.csv        nasa_impedance.csv
-             |
-             v
-  Early-discharge feature extraction
-  + capacity-derived SOH labels
-             |
-             v
-     nasa_soh_features.csv
-             |
-             +--------------------------+
-             |                          |
-             v                          v
-       EDA and plots           Leave-one-battery-out
-                                       |
-                                       v
-                            LR / Random Forest / MLP
-                                       |
-                                       v
-                            Metrics, predictions, models
-                                       |
-                                       v
-                              Comparison report
-```
-
-The pipeline is intentionally modular: data extraction, feature construction, plotting, training, and reporting can run independently.
-
-## Dataset
-
-**Source:** [NASA Prognostics Center of Excellence — Battery Data Set (ZIP)](https://phm-datasets.s3.amazonaws.com/NASA/5.+Battery+Data+Set.zip)
-
-The initial experiments use four MATLAB files:
-
-| File | Cell | Discharge cycles in the inspected dataset |
-|---|---|---:|
-| `B0005.mat` | B0005 | 168 |
-| `B0006.mat` | B0006 | 168 |
-| `B0007.mat` | B0007 | 168 |
-| `B0018.mat` | B0018 | 132 |
-| **Total** | **4 cells** | **636** |
-
-The previously inspected extraction contains **185,721 discharge time samples** and **887 impedance records**. These counts describe the specific input files previously examined; rerun the inspection script to verify your local copy.
-
-### Data available
-
-The MATLAB files include different cycle types. The loader extracts:
-
-| Measurement | Processed column | Notes |
-|---|---|---|
-| Battery ID | `battery_id` | E.g. `B0005` |
-| Original MATLAB cycle position | `cycle_index` | Includes other cycle types; **not** consecutive discharge count |
-| Time | `time_s` | Within-discharge time series |
-| Voltage | `voltage_v` | Terminal voltage (V) |
-| Current | `current_a_raw` | Original sign convention; typically negative during discharge |
-| Temperature | `temperature_c` | Measured temperature (°C) |
-| Discharge capacity | `capacity_ah` | Used to calculate SOH **labels**, not model inputs |
-| EIS-related quantities | `Re_ohm`, `Rct_ohm` | Separate impedance records, not DC LS resistance ground truth |
-
-**Raw data is intentionally not committed to Git.** Download the dataset yourself and place the four `.mat` files in `data/raw/`.
-
-## Methodology
-
-### 1. Capacity-based State of Health
-
-For discharge cycle $k$ of battery $b$:
-
-```math
-\mathrm{SOH}_{b,k}(\%) = 100 \cdot \frac{C_{b,k}}{C_{b,\mathrm{ref}}}
-```
-- $C_{b,k}$: measured discharge capacity (Ah).
-
-- $C_{b,\mathrm{ref}}$: first **valid included** discharge capacity for that battery.
-
-This is **relative SOH**, not necessarily SOH normalized to a manufacturer's nominal rated capacity. A value above 100% is mathematically possible if a later recorded capacity exceeds the chosen reference.
-
-The current feature-building code computes the reference **after** removing invalid or too-short discharge cycles. Changing the observation-window length can therefore change the included cycles and potentially the reference capacity.
-
-### 2. Early-discharge features
-
-Each valid discharge cycle becomes **one supervised-learning observation**. The initial implementation takes the first `N` recorded samples (default `N = 30`) and extracts:
-
-| Model feature | Meaning |
-|---|---|
-| `voltage_mean` | Mean voltage in the observation window |
-| `voltage_std` | Voltage standard deviation |
-| `voltage_min` | Minimum observed voltage |
-| `current_mean` | Mean discharge current after sign inversion |
-| `current_std` | Discharge-current standard deviation |
-| `temperature_mean` | Mean temperature |
-| `temperature_std` | Temperature standard deviation |
-| `elapsed_time_s` | Time between first and last selected samples |
-
-Other fields saved for identification or supervision include `battery_id`, `cycle_index`, `discharge_number`, `capacity_ah`, `n_samples`, and `soh_pct`.
-
-**Data leakage prevention:** `capacity_ah`, `soh_pct`, `battery_id`, and `discharge_number` are **not** among the eight model input features. Capacity is used only to construct the target. The code does not use full-discharge duration as an input.
-
-**Observation-window caveat:** The first 30 **samples** do not necessarily correspond to the same elapsed time or electrochemical state across batteries. Initial current-onset transients can also vary. Comparing standardized time windows and current conditions is an important future experiment.
-
-### 3. Models
-
-The implementation trains three estimators using scikit-learn:
-
-| Model | Current configuration | Role |
-|---|---|---|
-| Linear Regression | Ordinary least squares | Simple interpretable baseline |
-| Random Forest | 100 trees, `min_samples_leaf=3` | Nonlinear tree ensemble |
-| MLP Regressor | `8 → 32 → 16 → 1`, ReLU, Adam, max 250 iterations | Neural-network baseline |
-
-For Linear Regression and MLP, a pipeline applies **median imputation** and **standard scaling**, fitted on training data. Random Forest uses median imputation without scaling. The feature-building and training scripts currently reject missing feature/label values before training; the imputer remains in the pipeline for robustness but is not normally needed for the generated dataset.
-
-The MLP uses an L2 regularization parameter (`alpha`) selected from `0.1`, `1.0`, and `10.0`. Its scikit-learn `early_stopping` setting is **disabled** to avoid the estimator's internal random sample split across batteries. A fixed maximum number of iterations is used instead. Therefore, this code does **not** currently implement group-aware early stopping or plot training/validation learning curves.
-
-### 4. Cross-battery validation
-
-The primary evaluation is **leave-one-battery-out (LOBO)**:
-
-| Fold | Training batteries | Held-out test battery |
-|---|---|---|
-| 1 | B0006, B0007, B0018 | B0005 |
-| 2 | B0005, B0007, B0018 | B0006 |
-| 3 | B0005, B0006, B0018 | B0007 |
-| 4 | B0005, B0006, B0007 | B0018 |
-
-Within each outer fold, MLP regularization is selected using an **inner leave-one-battery-out validation** over the three training batteries. The selected model is then refitted on all three training batteries and evaluated on the untouched outer test battery. Linear Regression and Random Forest also pass through the inner evaluation code, but they have no hyperparameter search in the current version.
-
-This avoids the common mistake of randomly splitting time samples or discharge cycles from the **same battery** between training and test sets. Nevertheless, four cells provide only a small number of independent battery-level test cases.
-
-### 5. Evaluation metrics
-
-The code calculates:
-
-```math
-\mathrm{MAE} = \frac{1}{n}\sum_{i=1}^{n}|y_i-\hat y_i|
-```
-```math
-\mathrm{RMSE} = \sqrt{\frac{1}{n}\sum_{i=1}^{n}(y_i-\hat y_i)^2}
-```
-```math
-R^2 = 1-\frac{\sum_i(y_i-\hat y_i)^2}{\sum_i(y_i-\bar y)^2}
-```
-Because the target is SOH expressed as a percentage, MAE and RMSE are reported in **percentage points (pp)**. Lower MAE/RMSE is better; higher $R^2$ is better. **Negative $R^2$** is possible and indicates performance worse than predicting the mean SOH of that particular test set.
-
-The summary file calculates the **unweighted arithmetic mean of per-battery metrics**. This gives each battery equal importance, even though the batteries contain different numbers of discharge cycles. It is not identical to a sample-weighted pooled metric.
-
-## Repository layout
-
-```text
-battery-RLS-MLP/
-├── .gitignore
-├── README.md
-├── requirements.txt
+SOH-MLP_GitHub_Ready/
+├── README.md                         # This guide
+├── requirements.txt                 # Python dependencies
+├── .gitignore                       # Excludes raw NASA files, intermediate data, trained models
 ├── data/
-│   ├── raw/                       # Local .mat files (ignored by Git)
-│   └── processed/                 # Generated CSVs (ignored by Git)
+│   ├── raw/.gitkeep                 # Put B0005.mat, B0006.mat, B0007.mat, B0018.mat here
+│   └── processed/.gitkeep           # Generated CSVs (not tracked)
 ├── src/
 │   ├── __init__.py
-│   ├── data_loader.py
-│   ├── inspect_data.py
-│   ├── soh_features.py
-│   ├── build_soh_dataset.py
-│   ├── eda.py
-│   ├── resistance_analysis.py
-│   ├── train_models.py
-│   ├── report_results.py
-│   └── run_all.py
+│   ├── data_loader.py               # MATLAB parsing; discharge and impedance extraction
+│   ├── inspect_data.py              # Inspect raw files and export extracted measurements
+│   ├── build_soh_dataset.py         # Convert discharge measurements to cycle-level features
+│   ├── soh_features.py              # SOH label and feature definitions
+│   ├── eda.py                       # Exploratory charts and statistics
+│   ├── train_models.py              # Nested battery-wise selection and LOBO evaluation
+│   ├── report_results.py            # Model comparison table and figure
+│   ├── experiments_ablation.py      # Feature-ablation experiment
+│   ├── resistance_analysis.py       # Optional resistance-related exploratory utilities
+│   └── run_all.py                   # Baseline pipeline entry point
 ├── notebooks/
-│   └── 02_nasa_dataset_eda.ipynb
-├── docs/
-│   └── research_plan.md
-├── models/                         # Generated .joblib files (ignored by Git)
-└── results/
-    ├── figures/                    # Selected figures can be committed
-    └── tables/                     # Metrics and prediction CSVs
+│   └── 02_nasa_dataset_eda.ipynb    # Exploratory notebook
+├── results/
+│   ├── tables/                      # Tracked baseline result CSVs
+│   └── figures/                     # Tracked baseline PNG plots
+└── models/.gitkeep                  # Serialized estimators generated locally (not tracked)
 ```
 
-## Installation
+### What should be committed?
 
-**Prerequisites:** Python 3.10+ recommended, Git, and enough memory/disk space to process the NASA files. This project uses CPU-compatible scikit-learn; a CUDA GPU is **not required**.
+**Commit:** `README.md`, `requirements.txt`, `.gitignore`, all reviewed `src/*.py` files, the notebook, `results/tables/*.csv`, `results/figures/*.png`, and the `.gitkeep` placeholders.
 
-```bash
-git clone <YOUR_REPOSITORY_URL>
-cd battery-RLS-MLP
-python -m venv .venv
-```
+**Do not commit:** NASA `.mat` files, intermediate `data/processed/*.csv` files, `.venv/`, `__pycache__/`, or trained `.joblib` models. These are generated artifacts or externally distributed data. If model artifacts must be released later, publish a versioned release or artifact with provenance and hashes.
 
-Activate the virtual environment:
+The `results/` snapshots are deliberately **tracked** to make reported baseline findings inspectable without rerunning the experiment. They are not guaranteed to reproduce byte-for-byte under every future dependency version.
 
-**Windows PowerShell:**
+## 3. Data acquisition
 
-```powershell
-.\.venv\Scripts\Activate.ps1
-```
-
-**Linux/macOS:**
-
-```bash
-source .venv/bin/activate
-```
-
-Install dependencies:
-
-```bash
-python -m pip install --upgrade pip
-python -m pip install -r requirements.txt
-```
-
-Main dependencies are NumPy, pandas, SciPy, scikit-learn, Matplotlib, joblib, and Jupyter. Versions are constrained in `requirements.txt` but **not fully pinned**; for archival reproducibility, record your exact environment when publishing results.
-
-### Add the NASA files
+Download the NASA Battery Aging Dataset from the [NASA Prognostics Center of Excellence dataset archive](https://www.nasa.gov/intelligent-systems-division/discovery-and-systems-health/pcoe/pcoe-data-set-repository/) or the [NASA battery dataset ZIP](https://phm-datasets.s3.amazonaws.com/NASA/5.+Battery+Data+Set.zip). Locate the four `.mat` files and place them in:
 
 ```text
 data/raw/B0005.mat
@@ -271,199 +62,171 @@ data/raw/B0007.mat
 data/raw/B0018.mat
 ```
 
-The loader searches recursively for filenames matching `B*.mat` under `data/raw/`. Avoid placing unrelated MATLAB files there, since the parser expects the NASA battery structure.
+No NASA dataset files are bundled in this repository. Confirm that the downloaded files correspond to the intended cell IDs and document any alternative data version.
 
-## Running the pipeline
+## 4. Installation
 
-Run commands from the **repository root**.
+Recommended: Python 3.10–3.12 with a clean virtual environment. The dependencies specify version ranges, **not an exact lockfile**.
 
-### Option A — Full pipeline
+**Windows PowerShell**
+
+```powershell
+py -3 -m venv .venv
+.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+```
+
+**Linux / macOS**
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+```
+
+Run all commands below **from the repository root**. In a headless environment, set `MPLBACKEND=Agg` if needed.
+
+## 5. Reproduce the baseline
+
+```bash
+# Step 1: Read the NASA .mat files and export extracted measurements
+python src/inspect_data.py
+
+# Step 2: Build cycle-level SOH labels and early-discharge features
+python src/build_soh_dataset.py --samples 30
+
+# Step 3: Exploratory figures
+python src/eda.py
+
+# Step 4: LOBO model training and evaluation
+python src/train_models.py --seed 42
+
+# Step 5: Aggregate the comparison and plot results
+python src/report_results.py
+```
+
+Convenience baseline command:
 
 ```bash
 python src/run_all.py
 python src/report_results.py
 ```
 
-`run_all.py` sequentially extracts the data, builds SOH features, creates EDA plots, and trains the models. `report_results.py` is a **separate** command and is not called by `run_all.py`.
+`run_all.py` performs the first four steps with default settings; reporting is a separate command. The full training may take time because the MLP is repeatedly fitted in inner validation.
 
-### Option B — Individual stages
+### Expected generated files
 
-**1. Inspect and extract MATLAB data:**
-
-```bash
-python src/inspect_data.py
-```
-
-Writes `data/processed/nasa_discharge.csv` and `data/processed/nasa_impedance.csv`, and prints cycle counts, available MATLAB fields, and descriptive statistics.
-
-**2. Generate SOH labels and feature vectors:**
-
-```bash
-python src/build_soh_dataset.py --samples 30
-```
-
-Writes `data/processed/nasa_soh_features.csv`. Change `--samples` to investigate another number of early samples (minimum accepted value: 3). **Rerun model training after changing the features.**
-
-**3. Generate exploratory figures:**
-
-```bash
-python src/eda.py
-```
-
-Writes the capacity-based SOH degradation plot, voltage distributions, and a voltage/current/temperature summary CSV.
-
-**4. Train and evaluate:**
-
-```bash
-python src/train_models.py --seed 42
-```
-
-Fits all three models for each held-out battery, selects MLP regularization using inner battery-based validation, and writes metrics, predictions, selection records, saved models, and an actual-vs-predicted plot.
-
-**5. Summarize results:**
-
-```bash
-python src/report_results.py
-```
-
-Creates a model-summary CSV and a comparison figure. This script requires `model_metrics.csv` from the preceding training stage.
-
-### Interactive notebook
-
-```bash
-jupyter notebook notebooks/02_nasa_dataset_eda.ipynb
-```
-
-The notebook supports interactive dataset exploration; the command-line scripts are the canonical end-to-end workflow.
-
-## Module reference
-
-| File | Responsibility | Important detail |
-|---|---|---|
-| `data_loader.py` | Read MATLAB battery structures; flatten discharge and impedance records | Uses `scipy.io.loadmat(..., simplify_cells=True)` |
-| `inspect_data.py` | Print cycle/field inspection and export raw-derived CSVs | Does not train models |
-| `soh_features.py` | Convert each discharge cycle into features and an SOH label | `FEATURES` defines the eight predictors |
-| `build_soh_dataset.py` | CLI wrapper for feature extraction | `--samples` controls observation length |
-| `eda.py` | Create SOH and voltage visualizations | Reads generated CSVs |
-| `resistance_analysis.py` | Compute exploratory LS resistance from a selected voltage/current window | **Not** part of the current ML training pipeline |
-| `train_models.py` | Build pipelines, perform LOBO validation, calculate metrics, save fitted models | MLP alpha tuned on other batteries |
-| `report_results.py` | Summarize metrics and create comparison chart | Run separately after training |
-| `run_all.py` | Orchestrate extraction → features → EDA → training | Does not invoke `report_results.py` |
-
-### Optional LS resistance helper
-
-`estimate_ls_resistance(voltage_v, current_a_raw, min_current_std=0.05)` in `src/resistance_analysis.py` implements the exploratory short-window approximation:
-
-```math
-\hat{R}_{\mathrm{LS}} = -\frac{\sum_{k=1}^{N}(I_k-\bar{I})(V_k-\bar{V})}{\sum_{k=1}^{N}(I_k-\bar{I})^2}
-```
-It converts the NASA current sign convention to positive discharge current and returns `NaN` for insufficient current variation or invalid/nonpositive estimates. It assumes approximately constant OCV over the window. **It is not an independently validated resistance reference**, and it is not automatically included in `FEATURES`.
-
-## Outputs and how to interpret them
-
-### Generated datasets (not committed by default)
-
-| Path | Description |
+| Output | Meaning |
 |---|---|
-| `data/processed/nasa_discharge.csv` | One row per discharge time sample |
-| `data/processed/nasa_impedance.csv` | EIS-related records from impedance cycles |
-| `data/processed/nasa_soh_features.csv` | One row per eligible discharge cycle; eight predictors and SOH target |
-
-### Evaluation tables
-
-| Path | Description |
-|---|---|
-| `results/tables/voltage_summary.csv` | Per-battery measurement ranges |
-| `results/tables/model_metrics.csv` | MAE, RMSE, R², and inner validation MAE per model and test battery |
+| `data/processed/nasa_discharge.csv` | Time-series discharge measurements extracted from MATLAB |
+| `data/processed/nasa_impedance.csv` | Impedance records (not used as SOH predictors by default) |
+| `data/processed/nasa_soh_features.csv` | One feature row per valid discharge cycle |
+| `results/tables/model_metrics.csv` | MAE/RMSE/R² for each model and held-out battery |
 | `results/tables/model_predictions.csv` | Per-cycle actual and predicted SOH |
-| `results/tables/model_selection.csv` | Selected MLP `alpha` and validation scores |
-| `results/tables/model_summary.csv` | Unweighted average metrics across test batteries; created by `report_results.py` |
+| `results/tables/model_selection.csv` | Inner-validation choices and scores |
+| `results/tables/model_summary.csv` | Mean metrics across four held-out battery folds |
+| `results/figures/soh_degradation.png` | SOH trajectories |
+| `results/figures/voltage_distribution.png` | Input voltage exploration |
+| `results/figures/actual_vs_predicted_soh.png` | Actual vs predicted SOH |
+| `results/figures/model_comparison.png` | Battery-wise MAE comparison |
+| `models/*_test_*.joblib` | Trained fold-specific estimators, excluded from Git |
 
-### Figures
+## 6. Label, features, and leakage controls
 
-| Path | Description |
-|---|---|
-| `results/figures/soh_degradation.png` | SOH (%) vs. discharge number, grouped by battery |
-| `results/figures/voltage_distribution.png` | Voltage distributions across batteries |
-| `results/figures/actual_vs_predicted_soh.png` | Predicted vs. actual SOH across held-out batteries |
-| `results/figures/model_comparison.png` | Per-battery MAE by model; **symmetric-logarithmic y-axis** |
+### Target definition
 
-### Saved models
+For battery $b$ and discharge cycle $k$:
 
-Training writes `models/<ModelName>_test_<BatteryID>.joblib`. Each file contains a fitted scikit-learn pipeline and metadata identifying the input feature names and the training/test batteries. These are **fold-specific research artifacts**, not a single universally validated deployment model. The repository's `.gitignore` excludes these binary files.
+$$
+SOH_{b,k}(\%)=100\frac{C_{b,k}}{C_{b,\mathrm{ref}}},
+$$
 
-### Current baseline findings
+where $C_{b,k}$ is measured discharge capacity and $C_{b,\mathrm{ref}}$ is the **first valid discharge capacity for that battery**. This is **relative SOH** and is not necessarily SOH normalized by the manufacturer's rated capacity. In deployment, a valid reference capacity must be available from commissioning or a documented specification; deriving the reference from the future test sequence is not a deployable inference procedure.
 
-The included previously generated results suggest that **Random Forest performed best on mean held-out-battery MAE** among the tested configurations. The current MLP baseline produced very large errors on some held-out batteries; it should **not** be described as a successful or validated improvement. See the committed `results/tables/model_metrics.csv` and `model_summary.csv` for exact recorded values, and rerun the pipeline before reporting them in a paper.
+### Input features
 
-The figures and CSVs in `results/` are **experimental outputs**, not evidence of an implemented hardware comparison or a validated resistance-enhanced neural network.
+The default `--samples 30` extracts statistics from the **first 30 measurements of each discharge**, using `soh_features.py`. These include summary statistics of voltage, current, temperature and elapsed time. Consult the `FEATURES` list in the source for the authoritative exact column names. The target capacity is **not an input feature**.
 
-## Experimental design and reproducibility
+**Critical limitation:** 30 samples do not necessarily correspond to the same elapsed duration across batteries or cycles. These windows may include transient/rest-to-load behavior; standardizing the window by time and operating conditions is a proposed improvement.
 
-To reproduce a reported run:
+### Avoiding data leakage
 
-1. Use the same four NASA MATLAB files and document their source/version.
-2. Record the Python and package versions.
-3. Use the same `--samples` setting (default: 30) and `--seed` (default: 42).
-4. Regenerate the processed CSVs from the original `.mat` files.
-5. Run all four outer held-out-battery folds.
-6. Report **per-battery** metrics, not only an overall mean.
-7. Record any changes to features, models, or hyperparameter selection.
+- Split by **battery ID**, not by random cycle rows.
+- Fit imputers/scalers **inside each training fold**, never on the full dataset.
+- Select MLP regularization using **inner battery-wise validation**, excluding the outer test battery.
+- Do not use discharge capacity, full-discharge duration, or any other post-window information as early-discharge model inputs.
+- Do not interpret EIS `Re`/`Rct` as equivalent to DC least-squares internal resistance.
 
-The training script sets a random seed for stochastic estimators, but exact numerical reproducibility may still vary with package versions, hardware, and parallel execution.
+## 7. Models and evaluation design
 
-**Do not** choose a model based on outer-test performance and then describe those same held-out scores as an unbiased final assessment. Future model selection should be performed within the training/validation process or confirmed on an independent external dataset.
+| Model | Implementation | Baseline configuration |
+|---|---|---|
+| Linear Regression | `LinearRegression` | Median imputation and standardization |
+| Random Forest | `RandomForestRegressor` | 100 trees, `min_samples_leaf=3`, seed 42; median imputation |
+| MLP | `MLPRegressor` | Hidden layers `(32, 16)`, ReLU, Adam, max 250 iterations; imputation and standardization |
 
-## Limitations and future work
+MLP `alpha` is selected from `{0.1, 1.0, 10.0}` by an inner battery-wise validation. Internal `early_stopping` is disabled to avoid random cycle-level splits inside the estimator. The MLP is a baseline implementation, not a tuned production model.
 
-### Current limitations
+**Outer evaluation:** hold out each of `B0005`, `B0006`, `B0007`, `B0018` in turn. Models are fit on the other three cells. Inner validation rotates among training cells. Summary metrics are the **arithmetic mean of the four battery-wise fold metrics**; they are not pooled per-cycle metrics. There are only four independent test cells, so generalization claims must be cautious.
 
-- **Only four batteries:** Battery-level generalization evidence is limited.
+## 8. Recorded baseline results
 
-- **Chemistry mismatch:** NASA lithium-ion data does not validate the original lead-acid circuit.
+Source: tracked `results/tables/model_summary.csv` from the previous four-battery run (2026-10-17).
 
-- **Early sample window:** The first 30 points may not reflect identical elapsed time or load conditions.
+| Model | Mean MAE (pp) | Mean RMSE (pp) | Mean R² |
+|---|---:|---:|---:|
+| **Random Forest** | **4.020** | **4.788** | **0.745** |
+| Linear Regression | 6.505 | 7.311 | 0.167 |
+| MLP | 105.488 | 108.762 | -466.560 |
 
-- **Relative SOH definition:** Each cell's first included valid discharge sets its own 100% reference.
+`pp` = percentage points of SOH. These numbers are **preliminary** and apply to the described data preprocessing and LOBO evaluation. The MLP's extremely negative R² reflects severe generalization failure, particularly for the held-out B0007 cell. It must not be omitted or replaced with an unsupported improvement claim.
 
-- **MLP instability:** The present configuration can fail badly on unseen batteries; the existing results do not establish an MLP advantage.
+![SOH degradation](results/figures/soh_degradation.png)
 
-- **No independent LS resistance target:** EIS parameters (`Re`, `Rct`) are not automatically interchangeable with DC resistance estimates.
+![Model comparison](results/figures/model_comparison.png)
 
-- **No Zener/ADC simulation:** Circuit-level benefits have not yet been implemented or demonstrated in this pipeline.
+![Actual vs predicted](results/figures/actual_vs_predicted_soh.png)
 
-- **No future-life forecast:** SOH estimation from a discharge window is different from predicting future degradation or RUL.
+## 9. Research extensions and publication roadmap
 
-- **No group-aware early stopping:** MLP training currently uses fixed iteration limits instead.
+The following are **proposed investigations**, not established improvements:
 
-### Proposed next experiments (not implemented)
+1. **Early-window sensitivity:** compare first `N = 10, 20, 30, 50, 100` samples and fixed-duration windows; report the effective time span of each window.
+2. **Feature ablation:** evaluate voltage-only, current-only, temperature-only and combined subsets. The repository includes `src/experiments_ablation.py` and an existing snapshot `results/tables/ablation_seed_42.csv`; review its exact settings before citing results.
+3. **Measurement robustness:** perturb voltage/current/temperature with calibrated noise, ADC quantization, gain/offset errors and thermal drift. Compare clean-trained vs perturbed-trained models.
+4. **MLP failure analysis:** inspect target scaling, optimization convergence, outlier predictions, seeds, learning rates, regularization, architecture and battery-wise domain shift. Keep all tuning inside training batteries.
+5. **Statistical rigor:** report per-battery outcomes and uncertainty; four cells are insufficient for strong population-level claims.
+6. **Reproducibility:** pin exact dependency versions, record machine/environment and seeds, and publish experiment configurations alongside new results.
 
-- Compare **fixed-duration** and fixed-sample early-discharge windows.
+## 10. Research integrity and limitations
 
-- Add battery-aware feature ablations and more systematic nested hyperparameter tuning.
+- The NASA dataset is based on **lithium-ion cells**; the other battery article studies **lead-acid** instrumentation. Results must not be conflated.
+- Relative SOH requires a valid capacity reference for the evaluated cell.
+- The input feature window may not be physically comparable across cycles.
+- LOBO on four cells is useful for a baseline, but does not establish broad generalization across chemistries, temperatures, operating conditions or battery manufacturers.
+- The stored figures and tables are **snapshots of an executed baseline**, not evidence that proposed ablation/noise experiments were completed.
+- Model serialization with `joblib` is Python-environment dependent and must only be loaded from trusted sources.
 
-- Stabilize MLP training and compare against Random Forest without using held-out test cells for model selection.
+## 11. GitHub upload
 
-- Examine current-step windows suitable for physically meaningful LS resistance estimation.
+```bash
+git init
+git add README.md requirements.txt .gitignore src/ notebooks/ data/raw/.gitkeep data/processed/.gitkeep models/.gitkeep results/
+git status
+git commit -m "Initial NASA SOH baseline: LOBO evaluation and reproducible scripts"
+git branch -M main
+git remote add origin https://github.com/YOUR_USERNAME/YOUR_REPO.git
+git push -u origin main
+```
 
-- Test whether a **validated** resistance feature improves SOH prediction.
+Before pushing, verify that **no `.mat`, `.joblib`, environment files, secrets or generated intermediate CSVs** appear in `git status`. Replace the example GitHub URL with your repository URL. If the remote already has a history, pull/reconcile rather than force-pushing.
 
-- Model a traditional voltage divider, Zener front end, ADC quantization, temperature effects, and noise in a **separate** controlled study.
+## 12. References and attribution
 
-- Collect independent experimental measurements if claiming real circuit performance.
+- NASA Prognostics Center of Excellence, **Battery Aging Dataset**. https://www.nasa.gov/intelligent-systems-division/discovery-and-systems-health/pcoe/pcoe-data-set-repository/
+- NASA battery dataset archive: https://phm-datasets.s3.amazonaws.com/NASA/5.+Battery+Data+Set.zip
+- scikit-learn documentation: https://scikit-learn.org/stable/
 
-- Validate on additional cells or external datasets (e.g. [CALCE](https://calce.umd.edu/data) and [Oxford Battery Degradation Dataset](https://ora.ox.ac.uk/objects/uuid:03ba4b01-cfed-46d3-9b1a-7d4a7bdf6fac)).
-
-- Explore RUL forecasting only after defining an explicit prediction horizon and end-of-life criterion.
-
-For the detailed research plan, see [`docs/research_plan.md`](docs/research_plan.md).
-
-## Data attribution
-
-The battery data belongs to the original NASA dataset authors/providers. This repository distributes processing and modeling code, **not** the original `.mat` files. When publishing research, cite the original NASA data source and any relevant dataset documentation or publications.
-
-**Dataset:** [NASA Battery Data Set](https://phm-datasets.s3.amazonaws.com/NASA/5.+Battery+Data+Set.zip)
-
-**---**
-
-**Project focus:** Reproducible, leakage-aware battery SOH estimation and scientifically defensible comparisons between regression baselines and a lightweight neural network.
+If you publish results, cite the original NASA dataset and relevant scientific literature in the paper, and record the dataset version and acquisition date. Authorship and project license have intentionally not been invented; add a `LICENSE` only after deciding the appropriate terms.
