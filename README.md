@@ -17,7 +17,7 @@ Research code for predicting **relative State of Health (SOH)** of lithium-ion c
 
 ```text
 SOH-MLP_GitHub_Ready/
-├── README.md                         # This guide
+├── README.md                        # This guide
 ├── requirements.txt                 # Python dependencies
 ├── .gitignore                       # Excludes raw NASA files, intermediate data, trained models
 ├── data/
