@@ -53,9 +53,9 @@ def main():
         raise ValueError('At least three batteries required for train/validation/test groups')
     if df[FEATURES + ['soh_pct']].isna().any().any():
         raise ValueError('Missing features/labels: inspect dataset before training')
-    output = ROOT / 'results/tables'; output.mkdir(parents=True,exist_ok=True)
-    models_dir = ROOT / 'models'; models_dir.mkdir(parents=True,exist_ok=True)
-    figdir = ROOT / 'results/figures'; figdir.mkdir(parents=True,exist_ok=True)
+    output = ROOT / 'results/v1/tables'; output.mkdir(parents=True,exist_ok=True)
+    models_dir = ROOT / 'models/v1'; models_dir.mkdir(parents=True,exist_ok=True)
+    figdir = ROOT / 'results/v1/figures'; figdir.mkdir(parents=True,exist_ok=True)
     batteries = sorted(df['battery_id'].unique())
     records, predictions, selections = [], [], []
     for test_battery in batteries:

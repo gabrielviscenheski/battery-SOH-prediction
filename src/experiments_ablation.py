@@ -45,7 +45,7 @@ def main():
     results.append(dict(grupo=group,modelo=model_name,bateria_teste=test_id,seed=a.seed,
       alpha=best_alpha,MAE_pp=mean_absolute_error(test.soh_pct,pred),
       RMSE_pp=np.sqrt(mean_squared_error(test.soh_pct,pred)),R2=r2_score(test.soh_pct,pred)))
- out=ROOT/'results/tables';out.mkdir(parents=True,exist_ok=True)
+ out=ROOT/'results/v1/tables';out.mkdir(parents=True,exist_ok=True)
  res=pd.DataFrame(results);res.to_csv(out/f'ablation_seed_{a.seed}.csv',index=False)
  print(res.groupby(['grupo','modelo'])[['MAE_pp','RMSE_pp','R2']].mean().round(3).to_string())
  print('Salvo:',out/f'ablation_seed_{a.seed}.csv')

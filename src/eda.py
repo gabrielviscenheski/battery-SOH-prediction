@@ -4,8 +4,8 @@ import matplotlib.pyplot as plt
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / 'data/processed'
-FIG = ROOT / 'results/figures'
-TABLE = ROOT / 'results/tables'
+FIG = ROOT / 'results/v1/figures'
+TABLE = ROOT / 'results/v1/tables'
 
 
 def main():
